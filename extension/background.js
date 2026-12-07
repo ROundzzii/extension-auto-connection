@@ -1,4 +1,5 @@
-if (typeof importScripts === 'function') importScripts('shared.js'); // Firefox charge shared.js via le manifeste
+// Firefox charge ces fichiers via le manifeste
+if (typeof importScripts === 'function') importScripts('shared.js', 'validate.js', 'synccore.js', 'keystore.js', 'cloudsync.js');
 
 const SCRIPT_ID = 'autoconnexion';
 
@@ -9,13 +10,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   } else if (msg?.type === 'sync') {
     sync().then(() => sendResponse({ ok: true }));
     return true;
+  } else if (msg?.type === 'cloudSync' && sender.url?.startsWith(chrome.runtime.getURL(''))) {
+    // « Synchroniser maintenant » depuis la page Réglages (jamais depuis un site)
+    setupSyncAlarm().then(runSync).then(sendResponse);
+    return true;
   }
 });
+
+// Accès au serveur de synchronisation, s'il est configuré : ce n'est pas un site à connecter.
+async function syncServerOrigin() {
+  const { syncConfig } = await chrome.storage.local.get('syncConfig');
+  return syncConfig?.url ? serverOriginPattern(syncConfig.url) : null;
+}
 
 // Le content script n'est injecté que sur les sites que l'utilisateur a autorisés.
 async function sync() {
   const { origins = [] } = await chrome.permissions.getAll();
-  const matches = origins.filter((o) => /^https?:\/\//.test(o));
+  const server = await syncServerOrigin();
+  const matches = origins.filter((o) => /^https?:\/\//.test(o) && o !== server);
   await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] }).catch(() => {});
   if (!matches.length) return;
   await chrome.scripting.registerContentScripts([
@@ -28,6 +40,8 @@ async function prune() {
   const { rules = [], recording } = await chrome.storage.local.get(['rules', 'recording']);
   if (recording) return; // pendant un enregistrement, les accès accordés restent
   const needed = neededOrigins(rules);
+  const server = await syncServerOrigin();
+  if (server) needed.add(server);
   const { origins = [] } = await chrome.permissions.getAll();
   const extra = origins.filter((o) => /^https?:\/\//.test(o) && !needed.has(o));
   if (extra.length) await chrome.permissions.remove({ origins: extra }).catch(() => {});
@@ -39,7 +53,10 @@ chrome.runtime.onStartup.addListener(prune);
 chrome.permissions.onAdded.addListener(sync);
 chrome.permissions.onRemoved.addListener(sync);
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'local' && (ch.rules || ch.recording)) prune();
+  if (area !== 'local') return;
+  if (ch.rules || ch.recording) prune();
+  if (ch.rules) onRulesChanged(ch.rules);
+  if (ch.syncConfig) setupSyncAlarm();
 });
 
 // Raccourci clavier : relance la connexion sur l'onglet actif (réglable dans la page Réglages).

@@ -8,3 +8,8 @@ section p { margin: 0 0 10px; color: var(--muted); }
 .msg { padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }
 .msg.err { border-color: var(--danger); color: var(--danger); }
 .msg[hidden] { display: none; }
+.field { display: block; margin: 0 0 10px; font-weight: 600; }
+.field input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-weight: 400; }
+.warnbox { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--danger); }
+.note.err { color: var(--danger); }
+section form[hidden], section div[hidden], .note[hidden] { display: none; }

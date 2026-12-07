@@ -52,3 +52,17 @@ test('ne recopie aucun champ inconnu', () => {
   assert.equal('password' in r.steps[0], false);
   assert.equal('extra' in r, false);
 });
+
+test('conserve updatedAt (sert à la fusion de la synchro), ignore une date invalide', () => {
+  assert.equal(cleanRule(rule({ updatedAt: 1700000000000 })).updatedAt, 1700000000000);
+  assert.equal('updatedAt' in cleanRule(rule({ updatedAt: 'demain' })), false);
+  assert.equal('updatedAt' in cleanRule(rule({ updatedAt: Date.now() + 10 * 86400000 })), false);
+});
+
+test('valide les pierres tombales', () => {
+  const { cleanTombstone } = require('../../extension/validate.js');
+  assert.deepEqual(cleanTombstone({ id: 'a', deletedAt: 1700000000000, extra: 1 }), { id: 'a', deletedAt: 1700000000000 });
+  assert.equal(cleanTombstone({ id: '', deletedAt: 1 }), null);
+  assert.equal(cleanTombstone({ id: 'a', deletedAt: -5 }), null);
+  assert.equal(cleanTombstone(null), null);
+});

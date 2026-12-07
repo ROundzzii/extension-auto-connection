@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AutoConnexion",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Se connecte automatiquement à tes sites : rejoue les clics enregistrés pendant que Bitwarden remplit les identifiants.",
   "permissions": [
     "storage",
     "activeTab",
     "favicon",
-    "scripting"
+    "scripting",
+    "alarms"
   ],
   "optional_host_permissions": [
     "http://*/*",

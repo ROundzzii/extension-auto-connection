@@ -30,7 +30,7 @@ fs.writeFileSync(testContent, fs.readFileSync(testContent, 'utf8').replace(/ \|\
 
 emit('firefox', (m) => {
   // Firefox charge le worker en « background scripts » et n'a pas l'API _favicon de Chrome.
-  m.background = { scripts: ['shared.js', 'background.js'] };
+  m.background = { scripts: ['shared.js', 'validate.js', 'synccore.js', 'keystore.js', 'cloudsync.js', 'background.js'] };
   m.permissions = m.permissions.filter((p) => p !== 'favicon');
   m.browser_specific_settings = { gecko: { id: 'autoconnexion@roundzzii.local', strict_min_version: '140.0', data_collection_permissions: { required: ['none'] } } };
   m.options_ui = { page: m.options_ui.page };

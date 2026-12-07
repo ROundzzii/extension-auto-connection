@@ -1,0 +1,23 @@
+# Serveur de synchronisation AutoConnexion.
+# Aucun port publié : le reverse proxy (Traefik, Caddy…) le joint par le réseau Docker et fournit le HTTPS.
+services:
+  autoconnexion-sync:
+    build: .
+    container_name: autoconnexion-sync
+    restart: unless-stopped
+    environment:
+      TRUST_PROXY: "1"   # IP du client lue dans X-Forwarded-For (le proxy l'ajoute)
+      RATE_LIMIT: "60"   # requêtes par minute, par IP et par utilisateur
+    volumes:
+      - ./data:/data
+    expose:
+      - "8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Décommenter pour rejoindre le réseau du reverse proxy :
+    # networks: [proxy]
+
+# networks:
+#   proxy:
+#     external: true

@@ -3,6 +3,8 @@
 // Le serveur ne voit qu'un blob chiffré : toute la fusion se fait ici.
 
 const SYNC_ITERATIONS = 600000;
+const SYNC_FORMAT = 1; // à augmenter si le format des connexions change de façon incompatible
+const MAX_PASSTHROUGH = 500;
 const TOMBSTONE_TTL = 90 * 86400000; // pierres tombales purgées après 90 jours
 
 // Le serveur n'est pas digne de confiance : on borne le nombre d'itérations qu'il nous impose.
@@ -79,13 +81,31 @@ async function decryptEnvelope(key, env) {
     throw new SyncError('format', 'Données de synchronisation illisibles.');
   }
   if (!data || data.app !== 'AutoConnexion' || !Array.isArray(data.rules)) throw new SyncError('format', 'Données de synchronisation illisibles.');
+  // Écrites par une version plus récente de l'extension : les réécrire risquerait d'en perdre une partie.
+  if (!(Number(data.version) <= SYNC_FORMAT)) throw new SyncError('version', 'Les données du serveur viennent d’une version plus récente de l’extension : mets-la à jour sur cet appareil.');
+  const rules = [];
+  const passthrough = [];
+  for (const raw of data.rules) {
+    const clean = syncValidate.cleanRule(raw);
+    if (clean && clean.id === raw.id) rules.push(clean);
+    // Connexion que cette version ne sait pas lire : jamais utilisée ici, mais renvoyée telle quelle au
+    // serveur pour ne pas l'effacer des autres appareils.
+    else if (raw && typeof raw.id === 'string' && raw.id && raw.id.length <= 60 && passthrough.length < MAX_PASSTHROUGH) passthrough.push(raw);
+  }
   return {
-    rules: data.rules.map(syncValidate.cleanRule).filter(Boolean),
+    rules,
+    passthrough,
     deletedRules: (Array.isArray(data.deletedRules) ? data.deletedRules : []).map(syncValidate.cleanTombstone).filter(Boolean),
   };
 }
 
-const makePayload = ({ rules, deletedRules }) => ({ app: 'AutoConnexion', version: 1, exportedAt: new Date().toISOString(), rules, deletedRules });
+const makePayload = ({ rules, deletedRules, passthrough = [] }) => ({
+  app: 'AutoConnexion',
+  version: SYNC_FORMAT,
+  exportedAt: new Date().toISOString(),
+  rules: [...rules, ...passthrough],
+  deletedRules,
+});
 
 // JSON à clés triées : deux objets égaux donnent la même chaîne, quel que soit l'ordre des champs.
 function canon(v) {
@@ -101,6 +121,8 @@ function purgeTombstones(tombs, now = Date.now()) {
 }
 
 // Fusion par id : la version la plus récente gagne ; une suppression plus récente que la connexion l'emporte.
+// Deux connexions pour la même page de départ (enregistrée sur deux appareils) : seule la plus récente reste,
+// comme quand on réenregistre une page sur un seul appareil.
 function mergeState(local, remote, now = Date.now()) {
   const tombs = new Map();
   for (const t of [...local.deletedRules, ...remote.deletedRules]) {
@@ -123,43 +145,66 @@ function mergeState(local, remote, now = Date.now()) {
     if (t && t.deletedAt >= ruleTime(winner)) continue;
     out.push(winner);
   }
-  return { rules: out, deletedRules: purgeTombstones([...tombs.values()], now) };
+
+  const byStart = new Map();
+  for (const r of out) {
+    const cur = byStart.get(r.startUrl);
+    if (!cur || ruleTime(r) > ruleTime(cur) || (ruleTime(r) === ruleTime(cur) && r.id > cur.id)) byStart.set(r.startUrl, r);
+  }
+  const rules = out.filter((r) => {
+    if (byStart.get(r.startUrl) === r) return true;
+    const t = { id: r.id, deletedAt: Math.max(now, ruleTime(r)) };
+    if (!tombs.has(r.id) || tombs.get(r.id).deletedAt < t.deletedAt) tombs.set(r.id, t);
+    return false;
+  });
+
+  const kept = new Set(rules.map((r) => r.id));
+  const passthrough = (remote.passthrough || []).filter((r) => !kept.has(r.id) && !tombs.has(r.id));
+  return { rules, passthrough, deletedRules: purgeTombstones([...tombs.values()], now) };
 }
 
-const sameState = (a, b) => canon(a.rules) === canon(b.rules) && canon(a.deletedRules) === canon(b.deletedRules);
+// Mêmes connexions et mêmes suppressions (les connexions illisibles par cette version comptent aussi).
+const sameState = (a, b) =>
+  canon(a.rules) === canon(b.rules) && canon(a.deletedRules) === canon(b.deletedRules) && canon(a.passthrough || []) === canon(b.passthrough || []);
+const sameLocal = (a, b) => canon(a.rules) === canon(b.rules) && canon(a.deletedRules) === canon(b.deletedRules);
+
+// Date de dernière modification d'une connexion. Elle est rangée à part (clé ruleMeta, écrite seulement par
+// le background) : le background n'a ainsi jamais à réécrire la liste des connexions, et ne peut pas écraser
+// une modification faite au même moment par le popup ou une page.
+const localTime = (rule, meta) => meta[rule.id] || ruleTime(rule);
+
+// Les connexions avec leur date, au format échangé avec le serveur.
+const withTimes = (rules, meta) => rules.map((r) => ({ ...r, updatedAt: localTime(r, meta) }));
 
 // Appelé quand les connexions changent en local : date les modifications et garde la trace des suppressions.
 // Les écritures existantes (popup, enregistrement, import…) n'ont ainsi rien à savoir de la synchro.
-function stampChanges(oldRules, newRules, deletedRules, now = Date.now()) {
+function stampChanges(oldRules, newRules, meta, deletedRules, now = Date.now()) {
   const before = new Map(oldRules.map((r) => [r.id, r]));
   const tombs = new Map(deletedRules.map((t) => [t.id, t]));
-  let changed = false;
-  const rules = newRules.map((r) => {
+  const out = { ...meta };
+  for (const r of newRules) {
     const old = before.get(r.id);
-    let stamp;
+    let time = null;
     if (!old) {
       // Nouvelle connexion, ou recréation d'une connexion supprimée (import d'une ancienne sauvegarde).
-      stamp = !r.updatedAt || tombs.has(r.id);
-    } else {
-      // Contenu modifié sans date plus récente : c'est une modification locale (une page restée ouverte
-      // peut même réécrire une date plus ancienne). La synchro, elle, n'écrit que des versions plus récentes.
-      stamp = content(r) !== content(old) && ruleTime(r) <= ruleTime(old);
+      if (tombs.has(r.id)) time = Math.max(now, tombs.get(r.id).deletedAt + 1, localTime(r, meta) + 1);
+      else if (!out[r.id]) time = r.updatedAt || now;
+    } else if (content(r) !== content(old)) {
+      time = Math.max(now, localTime(old, meta) + 1);
     }
-    if (tombs.delete(r.id)) changed = true;
-    if (!stamp) return r;
-    changed = true;
-    return { ...r, updatedAt: Math.max(now, ruleTime(r) + 1, old ? ruleTime(old) + 1 : 0) };
-  });
+    tombs.delete(r.id);
+    if (time) out[r.id] = time;
+  }
   const kept = new Set(newRules.map((r) => r.id));
   for (const id of before.keys()) {
-    if (!kept.has(id) && !tombs.has(id)) {
-      tombs.set(id, { id, deletedAt: now });
-      changed = true;
-    }
+    if (kept.has(id)) continue;
+    if (!tombs.has(id)) tombs.set(id, { id, deletedAt: Math.max(now, localTime(before.get(id), meta) + 1) });
+    delete out[id];
   }
-  const purged = purgeTombstones([...tombs.values()], now);
-  if (purged.length !== tombs.size) changed = true;
-  return { changed, rules, deletedRules: purged };
+  for (const id of Object.keys(out)) if (!kept.has(id)) delete out[id];
+  const deleted = purgeTombstones([...tombs.values()], now);
+  const changed = canon(out) !== canon(meta) || canon(deleted) !== canon(deletedRules);
+  return { changed, meta: out, deletedRules: deleted };
 }
 
 // Adresse du serveur : https obligatoire, http toléré seulement en local (tests).
@@ -184,7 +229,7 @@ function serverOriginPattern(base) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    SYNC_ITERATIONS, TOMBSTONE_TTL, SyncError, b64enc, b64dec, newSalt, deriveKey, parseEnvelope, encryptPayload,
-    decryptEnvelope, makePayload, canon, mergeState, sameState, stampChanges, purgeTombstones, checkServerUrl, serverOriginPattern,
+    SYNC_ITERATIONS, SYNC_FORMAT, TOMBSTONE_TTL, SyncError, b64enc, b64dec, newSalt, deriveKey, parseEnvelope, encryptPayload,
+    decryptEnvelope, makePayload, canon, mergeState, sameState, sameLocal, stampChanges, withTimes, localTime, purgeTombstones, checkServerUrl, serverOriginPattern,
   };
 }

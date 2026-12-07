@@ -83,6 +83,15 @@ modifiée sur deux appareils, la plus récente gagne. Une suppression se propage
 connexion supprimée). Si deux appareils envoient en même temps, le serveur refuse le second, qui
 refusionne et renvoie.
 
+**Filets de sécurité** :
+- Une connexion que la synchro retire de l'appareil (supprimée ailleurs) reste restaurable pendant 7 jours :
+  Réglages → **Les restaurer**. Elle revient alors aussi sur les autres appareils.
+- Le serveur garde les 10 versions précédentes du blob (voir [`server/README.md`](server/README.md)).
+- La même page enregistrée sur deux appareils ne donne pas deux connexions : seule la plus récente reste.
+- Une version plus ancienne de l'extension ne réécrit jamais des données venues d'une version plus récente,
+  et renvoie telles quelles les connexions qu'elle ne sait pas lire (au lieu de les effacer).
+- Un serveur qui ne répond pas est abandonné au bout de 20 s ; une synchro en échec est signalée dans le popup.
+
 **Désactiver** : Réglages → **Désactiver la synchronisation**. Les connexions restent sur l'appareil,
 la clé est oubliée et l'accès au serveur rendu ; les données du serveur ne sont pas effacées.
 

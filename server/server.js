@@ -89,6 +89,7 @@ function createServer(opts = {}) {
   const tokensFile = opts.tokensFile || process.env.TOKENS_FILE || path.join(dataDir, 'tokens.json');
   const limit = opts.rateLimit || Number(process.env.RATE_LIMIT) || 60;
   const trustProxy = opts.trustProxy ?? process.env.TRUST_PROXY === '1';
+  const keep = opts.history ?? (process.env.HISTORY !== undefined ? Number(process.env.HISTORY) : 10);
   const log = opts.log || ((line) => console.log(line));
 
   const blobDir = path.join(dataDir, 'blobs');
@@ -119,6 +120,20 @@ function createServer(opts = {}) {
       req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
       req.on('error', reject);
     });
+  }
+
+  // Garde les dernières versions remplacées (toujours chiffrées) : filet de sécurité si un appareil
+  // envoie de mauvaises données. Restauration : voir README.
+  function saveHistory(user, previous) {
+    try {
+      const dir = path.join(blobDir, 'history', user);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeAtomic(path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.json`), previous);
+      const old = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+      for (const f of old.slice(0, Math.max(0, old.length - keep))) fs.rmSync(path.join(dir, f), { force: true });
+    } catch (e) {
+      log(`historique non enregistré : ${e.code || e.name}`); // ne bloque jamais l'écriture principale
+    }
   }
 
   async function handle(req, res, ctx) {
@@ -184,6 +199,7 @@ function createServer(opts = {}) {
     const run = prev.then(() => {
       const existing = current();
       if (ifMatch ? existing === null || ifMatch !== etagOf(existing) : existing !== null) return send(412, 'les données ont changé entre-temps');
+      if (existing !== null && keep > 0) saveHistory(user, existing);
       writeAtomic(file, body);
       return send(200, { ok: true }, { etag: etagOf(body) });
     });

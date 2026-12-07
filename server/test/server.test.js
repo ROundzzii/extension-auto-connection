@@ -121,6 +121,17 @@ test.describe('serveur de synchro', () => {
     await put({ 'if-none-match': '*' });
     assert.deepEqual(fs.readdirSync(path.join(dataDir, 'blobs')), ['alice.json']);
   });
+
+  test('historique : les 10 dernières versions remplacées sont gardées', async () => {
+    let etag = (await put({ 'if-none-match': '*' }, env(0))).headers.get('etag');
+    for (let n = 1; n <= 12; n++) etag = (await put({ 'if-match': etag }, env(n))).headers.get('etag');
+    const dir = path.join(dataDir, 'blobs', 'history', 'alice');
+    const files = fs.readdirSync(dir).sort();
+    assert.equal(files.length, 10);
+    assert.equal(fs.readFileSync(path.join(dir, files.at(-1)), 'utf8'), env(11), 'la plus récente = la version d’avant');
+    assert.equal(fs.readFileSync(path.join(dir, files[0]), 'utf8'), env(2));
+    assert.equal(fs.readdirSync(path.join(dataDir, 'blobs')).includes('alice.json'), true);
+  });
 });
 
 test('limitation de débit par IP et par utilisateur', async () => {

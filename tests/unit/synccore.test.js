@@ -6,7 +6,7 @@ const ITER = 100000; // plus rapide que les 600 000 réels, même code
 const kdf = { salt: sc.newSalt(), iterations: ITER };
 
 const step = { origin: 'https://site.fr', path: '/', type: 'click', target: { css: '#go', tag: 'button', text: '', label: '', path: '', attrs: {}, chain: [] }, label: 'Cliquer' };
-const rule = (id, updatedAt, over = {}) => ({ id, name: id, startUrl: 'https://site.fr/', enabled: true, createdAt: 1000, updatedAt, steps: [step], ...over });
+const rule = (id, updatedAt, over = {}) => ({ id, name: id, startUrl: `https://site.fr/${id}`, enabled: true, createdAt: 1000, updatedAt, steps: [step], ...over });
 const ids = (s) => s.rules.map((r) => r.id).sort();
 
 test('chiffrement : aller-retour', async () => {
@@ -90,39 +90,47 @@ test('fusion : les pierres tombales de plus de 90 jours sont purgées', () => {
   assert.deepEqual(m.deletedRules.map((t) => t.id), ['new']);
 });
 
-test('datation : modification locale, ajout, suppression', () => {
+test('datation : modification locale, ajout, suppression (sans jamais réécrire les connexions)', () => {
   const now = 5000;
-  const old = [rule('a', 10), rule('b', 10)];
+  const old = [rule('a', undefined), rule('b', undefined)];
+  const meta = { a: 10, b: 10 };
   const changed = [{ ...old[0], name: 'renommée' }, rule('c', undefined)];
-  const s = sc.stampChanges(old, changed, [], now);
+  const s = sc.stampChanges(old, changed, meta, [], now);
   assert.equal(s.changed, true);
-  assert.equal(s.rules[0].updatedAt, now);
-  assert.equal(s.rules[1].updatedAt, now, 'nouvelle connexion datée');
+  assert.deepEqual(s.meta, { a: now, c: now });
   assert.deepEqual(s.deletedRules, [{ id: 'b', deletedAt: now }]);
+  assert.equal(changed[0].updatedAt, undefined, 'la connexion elle-même n’est pas touchée');
+  assert.equal(meta.a, 10, 'l’entrée non plus');
 });
 
-test('datation : ne touche pas à une version plus récente écrite par la synchro', () => {
-  const s = sc.stampChanges([rule('a', 10)], [rule('a', 20, { name: 'distant' })], [{ id: 'b', deletedAt: 15 }], 5000);
-  assert.equal(s.changed, false);
-  assert.equal(s.rules[0].updatedAt, 20);
+test('datation : toujours plus récente que la version précédente (horloge en retard)', () => {
+  const s = sc.stampChanges([rule('a', undefined)], [rule('a', undefined, { name: 'x' })], { a: 9000 }, [], 5000);
+  assert.equal(s.meta.a, 9001);
+  const d = sc.stampChanges([rule('a', undefined)], [], { a: 9000 }, [], 5000);
+  assert.deepEqual(d.deletedRules, [{ id: 'a', deletedAt: 9001 }], 'la suppression l’emporte sur la dernière modification');
 });
 
-test('datation : une page restée ouverte qui réécrit une ancienne date est quand même datée', () => {
-  const s = sc.stampChanges([rule('a', 20)], [rule('a', 10, { enabled: false })], [], 5000);
-  assert.equal(s.rules[0].updatedAt, 5000);
+test('datation : une connexion qui arrive avec sa date (import d’un export) la garde', () => {
+  const s = sc.stampChanges([], [rule('a', 1234)], {}, [], 5000);
+  assert.deepEqual(s.meta, { a: 1234 });
 });
 
-test('datation : réimporter une connexion supprimée la ressuscite', () => {
-  const s = sc.stampChanges([], [rule('a', 10)], [{ id: 'a', deletedAt: 50 }], 5000);
-  assert.equal(s.rules[0].updatedAt, 5000);
+test('datation : réimporter une connexion supprimée la ressuscite, partout', () => {
+  const s = sc.stampChanges([], [rule('a', 10)], {}, [{ id: 'a', deletedAt: 50 }], 5000);
+  assert.equal(s.meta.a, 5000);
   assert.deepEqual(s.deletedRules, []);
-  const m = sc.mergeState({ rules: s.rules, deletedRules: s.deletedRules }, { rules: [], deletedRules: [{ id: 'a', deletedAt: 50 }] }, 6000);
+  const m = sc.mergeState({ rules: sc.withTimes([rule('a', 10)], s.meta), deletedRules: s.deletedRules }, { rules: [], deletedRules: [{ id: 'a', deletedAt: 50 }] }, 6000);
   assert.deepEqual(ids(m), ['a']);
 });
 
 test('datation : rien ne change → rien à écrire', () => {
-  const r = [rule('a', 10)];
-  assert.equal(sc.stampChanges(r, structuredClone(r), [], 5000).changed, false);
+  const r = [rule('a', undefined)];
+  assert.equal(sc.stampChanges(r, structuredClone(r), { a: 10 }, [], 5000).changed, false);
+});
+
+test('withTimes : la date rangée à part prime, sinon celle de la connexion, sinon sa création', () => {
+  const t = sc.withTimes([rule('a', 20), rule('b', 30), rule('c', undefined)], { a: 99 });
+  assert.deepEqual(t.map((r) => r.updatedAt), [99, 30, 1000]);
 });
 
 test('adresse du serveur : https obligatoire sauf en local', () => {
@@ -134,4 +142,55 @@ test('adresse du serveur : https obligatoire sauf en local', () => {
     assert.throws(() => sc.checkServerUrl(bad), { code: 'url' }, bad);
   }
   assert.equal(sc.serverOriginPattern('https://sync.exemple.fr:8443/x'), 'https://sync.exemple.fr/*');
+});
+
+test('robustesse : données d’une version plus récente → refusées sans rien réécrire', async () => {
+  const key = await sc.deriveKey('p', kdf.salt, ITER);
+  const env = await sc.encryptPayload(key, kdf, { app: 'AutoConnexion', version: sc.SYNC_FORMAT + 1, rules: [], deletedRules: [] });
+  await assert.rejects(sc.decryptEnvelope(key, env), { code: 'version' });
+});
+
+test('robustesse : une connexion illisible par cette version est renvoyée telle quelle, jamais effacée', async () => {
+  const key = await sc.deriveKey('p', kdf.salt, ITER);
+  const future = { ...rule('f', 50), steps: [{ ...step, type: 'nouveau-type' }], nouveauChamp: 1 };
+  const remote = await sc.decryptEnvelope(key, await sc.encryptPayload(key, kdf, sc.makePayload({ rules: [rule('a', 10), future], deletedRules: [] })));
+  assert.deepEqual(remote.rules.map((r) => r.id), ['a']);
+  assert.deepEqual(remote.passthrough, [future]);
+  const m = sc.mergeState({ rules: [rule('b', 20, { startUrl: 'https://b.fr/' })], deletedRules: [] }, remote, 100);
+  assert.deepEqual(ids(m), ['a', 'b'], 'jamais utilisée localement');
+  const sent = sc.makePayload(m);
+  assert.deepEqual(sent.rules.find((r) => r.id === 'f'), future, 'renvoyée intacte');
+  assert.equal(sc.sameState(m, remote), false);
+  // supprimée ailleurs : elle disparaît aussi du blob
+  const gone = sc.mergeState({ rules: [], deletedRules: [{ id: 'f', deletedAt: 90 }] }, remote, 100);
+  assert.deepEqual(gone.passthrough, []);
+});
+
+test('robustesse : connexion sans id valide → ni utilisée ni recopiée (pas de doublon à chaque synchro)', async () => {
+  const key = await sc.deriveKey('p', kdf.salt, ITER);
+  const remote = await sc.decryptEnvelope(key, await sc.encryptPayload(key, kdf, sc.makePayload({ rules: [{ ...rule('x', 10), id: '' }], deletedRules: [] })));
+  assert.deepEqual(remote.rules, []);
+  assert.deepEqual(remote.passthrough, []);
+});
+
+test('fusion : même page enregistrée sur deux appareils → seule la plus récente reste', () => {
+  const vieux = rule('local', 10, { startUrl: 'https://site.fr/login' });
+  const neuf = rule('distant', 20, { startUrl: 'https://site.fr/login' });
+  const m1 = sc.mergeState({ rules: [vieux], deletedRules: [] }, { rules: [neuf], deletedRules: [] }, 1000);
+  const m2 = sc.mergeState({ rules: [neuf], deletedRules: [] }, { rules: [vieux], deletedRules: [] }, 1000);
+  assert.deepEqual(ids(m1), ['distant']);
+  assert.deepEqual(ids(m2), ['distant']);
+  assert.deepEqual(m1.deletedRules, [{ id: 'local', deletedAt: 1000 }], 'la suppression se propage');
+  // à date égale, le choix est le même partout
+  const a = rule('a', 10, { startUrl: 'https://s.fr/' });
+  const b = rule('b', 10, { startUrl: 'https://s.fr/' });
+  assert.deepEqual(ids(sc.mergeState({ rules: [a], deletedRules: [] }, { rules: [b], deletedRules: [] }, 1000)), ids(sc.mergeState({ rules: [b], deletedRules: [] }, { rules: [a], deletedRules: [] }, 1000)));
+});
+
+test('fusion : appliquer deux fois le même résultat ne change plus rien (convergence)', () => {
+  const local = { rules: [rule('a', 30), rule('b', 5, { startUrl: 'https://b.fr/' })], deletedRules: [{ id: 'z', deletedAt: 7 }] };
+  const remote = { rules: [rule('a', 10), rule('c', 40, { startUrl: 'https://c.fr/' })], deletedRules: [{ id: 'b', deletedAt: 6 }], passthrough: [] };
+  const m = sc.mergeState(local, remote, 1000);
+  const again = sc.mergeState({ rules: m.rules, deletedRules: m.deletedRules }, m, 1000);
+  assert.ok(sc.sameState(m, again));
 });

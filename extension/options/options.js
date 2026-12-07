@@ -87,8 +87,18 @@ function syncSay(text, isError = false) {
   m.textContent = text;
 }
 
+const UNDO_TTL = 7 * 86400000;
+
 async function loadSync() {
-  const { syncConfig, syncState = {} } = await chrome.storage.local.get(['syncConfig', 'syncState']);
+  const { syncConfig, syncState = {}, syncUndo, rules = [] } = await chrome.storage.local.get(['syncConfig', 'syncState', 'syncUndo', 'rules']);
+  const restorable = undoable(syncUndo, rules);
+  $('#sync-undo').hidden = !restorable.length;
+  if (restorable.length) {
+    const n = restorable.length;
+    $('#sync-undo-text').textContent =
+      `La synchronisation a retiré ${n} connexion${n > 1 ? 's' : ''} de cet appareil (dernière fois le ${new Date(syncUndo.at).toLocaleString()}) : ` +
+      restorable.map((r) => `« ${r.name} »`).join(', ') + '.';
+  }
   $('#sync-form').hidden = !!syncConfig;
   $('#sync-active').hidden = !syncConfig;
   if (!syncConfig) return;
@@ -159,6 +169,24 @@ $('#sync-form').addEventListener('submit', async (e) => {
   }
 });
 
+// Connexions retirées par la synchro, encore restaurables (ni revenues entre-temps, ni remplacées pour la même page).
+function undoable(syncUndo, rules) {
+  if (!syncUndo || Date.now() - syncUndo.at > UNDO_TTL) return [];
+  const ids = new Set(rules.map((r) => r.id));
+  const starts = new Set(rules.map((r) => r.startUrl));
+  return syncUndo.rules.filter((r) => !ids.has(r.id) && !starts.has(r.startUrl));
+}
+
+// Les remettre suffit : le background les date comme recréées, et la synchro les renvoie aux autres appareils.
+$('#sync-undo-btn').addEventListener('click', async () => {
+  const { syncUndo, rules = [] } = await chrome.storage.local.get(['syncUndo', 'rules']);
+  const back = undoable(syncUndo, rules);
+  await chrome.storage.local.set({ rules: [...rules, ...back] });
+  await chrome.storage.local.remove('syncUndo');
+  syncSay(`${back.length} connexion${back.length > 1 ? 's' : ''} restaurée${back.length > 1 ? 's' : ''}.`);
+  loadSync();
+});
+
 $('#sync-now').addEventListener('click', async () => {
   const btn = $('#sync-now');
   btn.disabled = true;
@@ -181,7 +209,7 @@ $('#sync-off').addEventListener('click', async () => {
 });
 
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'local' && (ch.syncConfig || ch.syncState)) loadSync();
+  if (area === 'local' && (ch.syncConfig || ch.syncState || ch.syncUndo || ch.rules)) loadSync();
 });
 loadSync();
 

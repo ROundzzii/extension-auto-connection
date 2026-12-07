@@ -60,6 +60,7 @@ recréer un jeton.
 | `TOKENS_FILE` | `$DATA_DIR/tokens.json` | Empreintes des jetons : `{ "<sha256>": "<utilisateur>" }` |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | Écoute |
 | `RATE_LIMIT` | `60` | Requêtes par minute, par IP **et** par utilisateur |
+| `HISTORY` | `10` | Nombre de versions précédentes gardées par utilisateur (`0` : aucune) |
 | `TRUST_PROXY` | non | `1` : l'IP du client est lue dans `X-Forwarded-For` (à n'activer que derrière un proxy) |
 
 ## API
@@ -76,6 +77,24 @@ CORS : seules les origines `chrome-extension://…` et `moz-extension://…` son
 
 Le journal contient une ligne par requête (méthode, route, code, durée, utilisateur), **jamais** le jeton
 ni le contenu des blobs.
+
+## Historique et restauration
+
+À chaque écriture, la version remplacée est gardée dans `data/blobs/history/<utilisateur>/` (les 10
+dernières par défaut, toujours chiffrées). Si un appareil a envoyé de mauvaises données (suppression de
+masse par erreur…), on revient à une version précédente :
+
+```bash
+docker compose stop autoconnexion-sync
+ls data/blobs/history/nathan/                      # noms = date de remplacement
+cp data/blobs/history/nathan/<version>.json data/blobs/nathan.json
+docker compose start autoconnexion-sync
+```
+
+Les connexions restaurées sont plus anciennes que les suppressions déjà présentes sur les appareils :
+ceux-ci les supprimeraient à nouveau. Après une restauration, importer plutôt l'export JSON d'une version
+saine, ou utiliser « Les restaurer » dans les Réglages de l'extension (connexions retirées par la synchro
+pendant les 7 derniers jours).
 
 ## Sauvegarde
 

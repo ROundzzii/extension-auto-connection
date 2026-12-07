@@ -84,12 +84,13 @@ test('deux appareils : ajout, modification et suppression se propagent, chiffré
   expect((await b.store('rules')).rules.map((r) => r.name).sort()).toEqual(['Alpha', 'Beta']);
 
   // B renomme Alpha et supprime Beta ; A le voit après synchro.
+  const metaBefore = (await b.store('ruleMeta')).ruleMeta.alpha;
   await b.sw.evaluate(async () => {
     const { rules } = await chrome.storage.local.get('rules');
     rules.find((r) => r.id === 'alpha').name = 'Alpha renommée';
     await chrome.storage.local.set({ rules: rules.filter((r) => r.id !== 'beta') });
   });
-  await expect.poll(async () => (await b.store('rules')).rules[0].updatedAt).toBeGreaterThan(0); // datée par le background
+  await expect.poll(async () => (await b.store('ruleMeta')).ruleMeta.alpha).toBeGreaterThan(metaBefore); // datée par le background
   await syncNow(b);
   await syncNow(a);
   const { rules, deletedRules } = await a.store(['rules', 'deletedRules']);
@@ -126,12 +127,55 @@ test('mauvais jeton : refusé avec un message clair', async () => {
   await expect(d.options.locator('#sync-msg')).toHaveText('Jeton d’accès refusé par le serveur.');
 });
 
+test('annuler : une connexion supprimée par la synchro se restaure depuis les Réglages, partout', async () => {
+  const [a, b] = devices;
+  await b.sw.evaluate(async () => {
+    const { rules } = await chrome.storage.local.get('rules');
+    await chrome.storage.local.set({ rules: rules.filter((r) => r.id !== 'gamma') });
+  });
+  await expect.poll(async () => (await b.store('deletedRules')).deletedRules.map((t) => t.id)).toContain('gamma');
+  await syncNow(b);
+  await syncNow(a);
+  expect((await a.store('rules')).rules.map((r) => r.id)).toEqual(['alpha']);
+
+  // Beta, supprimée par la synchro au test précédent, est aussi proposée.
+  await expect(a.options.locator('#sync-undo-text')).toContainText('« Beta », « Gamma »');
+  await a.options.click('#sync-undo-btn');
+  await expect(a.options.locator('#sync-msg')).toHaveText('2 connexions restaurées.');
+  await expect(a.options.locator('#sync-undo')).toBeHidden();
+  await expect.poll(async () => (await a.store('ruleMeta')).ruleMeta.gamma || 0).toBeGreaterThan(0);
+  await syncNow(a);
+  await syncNow(b);
+  expect((await b.store('rules')).rules.map((r) => r.id).sort()).toEqual(['alpha', 'beta', 'gamma']);
+});
+
+test('serveur injoignable : le popup le signale, puis l’erreur disparaît après une synchro réussie', async () => {
+  const b = devices[1];
+  await b.sw.evaluate(async () => {
+    const { syncConfig } = await chrome.storage.local.get('syncConfig');
+    await chrome.storage.local.set({ syncConfig: { ...syncConfig, realUrl: syncConfig.url, url: 'http://127.0.0.1:9' } });
+  });
+  await b.options.click('#sync-now');
+  await expect(b.options.locator('#sync-error')).toContainText('Serveur injoignable');
+  const popup = await b.ctx.newPage();
+  await popup.goto(new URL('popup/popup.html', b.sw.url()).href);
+  await expect(popup.locator('#sync-err')).toContainText('Synchronisation en échec');
+
+  await b.sw.evaluate(async () => {
+    const { syncConfig } = await chrome.storage.local.get('syncConfig');
+    await chrome.storage.local.set({ syncConfig: { ...syncConfig, url: syncConfig.realUrl, realUrl: undefined } });
+  });
+  await syncNow(b);
+  await expect(popup.locator('#sync-err')).toBeHidden();
+  await popup.close();
+});
+
 test('désactiver : la configuration et la clé sont oubliées, les connexions restent', async () => {
   const d = devices[0];
   await d.options.click('#sync-off');
   await expect(d.options.locator('#sync-form')).toBeVisible();
   const s = await d.store(null);
   expect(s.syncConfig).toBeUndefined();
-  expect(s.rules.length).toBe(2);
+  expect(s.rules.length).toBe(3);
   expect(await d.sw.evaluate(() => loadSyncKey())).toBeNull();
 });

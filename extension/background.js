@@ -24,15 +24,34 @@ async function syncServerOrigin() {
 }
 
 // Le content script n'est injecté que sur les sites que l'utilisateur a autorisés.
-async function sync() {
+// Mise à jour sur place, jamais « retirer puis réinscrire » : une page chargée entre les deux n'aurait pas
+// le content script (connexion automatique ratée). Une mise à jour à la fois.
+let registering = Promise.resolve();
+function sync() {
+  const run = registering.then(registerContentScript);
+  registering = run.catch(() => {});
+  return run;
+}
+
+async function registerContentScript() {
   const { origins = [] } = await chrome.permissions.getAll();
+  // Le serveur de synchro n'a pas besoin du content script, sauf s'il héberge aussi un site enregistré.
+  const { rules = [] } = await chrome.storage.local.get('rules');
   const server = await syncServerOrigin();
-  const matches = origins.filter((o) => /^https?:\/\//.test(o) && o !== server);
-  await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] }).catch(() => {});
-  if (!matches.length) return;
-  await chrome.scripting.registerContentScripts([
-    { id: SCRIPT_ID, js: ['content.js'], matches, runAt: 'document_idle', persistAcrossSessions: true },
-  ]);
+  const skip = server && !neededOrigins(rules).has(server) ? server : null;
+  const matches = origins.filter((o) => /^https?:\/\//.test(o) && o !== skip).sort();
+  const [current] = await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] });
+  if (!matches.length) {
+    if (current) await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
+    return;
+  }
+  if (!current) {
+    await chrome.scripting.registerContentScripts([
+      { id: SCRIPT_ID, js: ['content.js'], matches, runAt: 'document_idle', persistAcrossSessions: true },
+    ]);
+  } else if (canon([...(current.matches || [])].sort()) !== canon(matches)) {
+    await chrome.scripting.updateContentScripts([{ id: SCRIPT_ID, matches }]);
+  }
 }
 
 // Retire les accès qui ne servent plus (connexion supprimée, enregistrement annulé).

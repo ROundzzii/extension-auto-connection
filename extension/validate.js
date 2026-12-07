@@ -64,8 +64,20 @@ function cleanRule(r) {
     startUrl: start,
     enabled: r.enabled !== false,
     createdAt: Number(r.createdAt) || Date.now(),
+    ...(validTime(r.updatedAt) ? { updatedAt: r.updatedAt } : {}), // sert à départager deux appareils (synchro)
     steps,
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { cleanRule, cleanStep, cleanTarget };
+// Horodatage plausible : entier positif, pas plus d'un jour dans le futur (horloge décalée tolérée).
+function validTime(t) {
+  return Number.isSafeInteger(t) && t > 0 && t < Date.now() + 86400000;
+}
+
+// « Pierre tombale » : trace d'une connexion supprimée, pour que la suppression se propage aux autres appareils.
+function cleanTombstone(t) {
+  if (!t || typeof t !== 'object' || !isStr(t.id, 60) || !t.id || !validTime(t.deletedAt)) return null;
+  return { id: t.id, deletedAt: t.deletedAt };
+}
+
+if (typeof module !== 'undefined') module.exports = { cleanRule, cleanStep, cleanTarget, cleanTombstone };

@@ -3,7 +3,8 @@
 Extension Chrome qui se connecte toute seule à tes sites. Tu enregistres une fois ta connexion
 (les clics), puis elle est rejouée à chaque visite de la page. **Les identifiants restent dans
 Bitwarden** : l'extension attend que Bitwarden remplisse les champs, puis continue les clics.
-Elle ne lit ni ne stocke jamais de mot de passe et ne fait aucune requête réseau.
+Elle ne lit ni ne stocke jamais de mot de passe et ne fait aucune requête réseau (sauf vers ton
+serveur de synchronisation, si tu l'actives : voir plus bas).
 Elle n'a accès **qu'aux sites que tu autorises** : Chrome te demande l'accès au moment
 d'enregistrer une connexion, et le retire si tu supprimes la connexion.
 
@@ -43,6 +44,56 @@ La prochaine fois que tu ouvres cette page, la connexion se fait toute seule.
 - **Renommer** une connexion : clique sur son nom. **↑ ↓ ✕** dans le détail des étapes pour les
   réordonner ou les supprimer.
 - **Sauvegarde** (lien en bas du popup) : export / import des connexions en fichier JSON, sans mot de passe.
+
+## Synchronisation entre appareils
+
+Pour retrouver tes connexions sur tous tes navigateurs (Chrome, Edge, Firefox), l'extension peut les
+synchroniser via **ton propre serveur** (dossier [`server/`](server/README.md)). Sans serveur
+configuré, rien ne change : tout reste sur l'appareil et aucune requête réseau n'est faite.
+L'extension ne contient l'adresse d'aucun serveur.
+
+1. Installe le serveur et crée-toi un jeton : voir [`server/README.md`](server/README.md).
+2. Dans l'extension : popup → **Réglages** → **Synchronisation entre appareils** : adresse du serveur
+   (`https://…`), jeton, phrase secrète. Accepte la demande d'accès au serveur.
+3. Sur chaque autre appareil : même adresse, un jeton (le même ou un autre du même utilisateur) et
+   **la même phrase secrète**.
+4. Ouvre le popup et clique sur **Autoriser** pour chaque site arrivé par la synchro : l'accès aux
+   sites se donne appareil par appareil, comme après un import.
+
+**Ce que voit le serveur** : rien d'autre qu'un bloc chiffré. Les connexions sont chiffrées dans
+l'extension (AES-256-GCM, clé dérivée de la phrase secrète par PBKDF2-SHA256, 600 000 itérations, IV
+aléatoire à chaque envoi). **Si tu perds la phrase secrète, les données du serveur sont
+irrécupérables** (tes connexions restent sur chaque appareil, et l'export JSON reste disponible).
+
+**Ce qui est gardé sur l'appareil** : la phrase secrète n'est jamais enregistrée. L'extension garde
+la clé qui en est dérivée, dans IndexedDB, sous forme *non exportable* : l'extension peut s'en servir
+mais aucun script ne peut la relire. Elle reste néanmoins dans les fichiers du profil du navigateur :
+quelqu'un qui copie ce profil pourrait déchiffrer le blob, mais jamais retrouver la phrase secrète
+(qui protège peut-être autre chose). C'est le compromis choisi pour ne pas redemander la phrase à
+chaque démarrage. Si le navigateur refuse de stocker une clé non exportable, elle est gardée exportée
+dans le stockage de l'extension, avec la même limite. Le jeton d'accès, lui, est stocké en clair dans
+l'extension (il faut bien l'envoyer au serveur).
+
+**Quand** : au démarrage du navigateur, toutes les 15 minutes, environ 5 s après chaque modification,
+et avec le bouton **Synchroniser maintenant**.
+
+**Conflits** : chaque connexion porte la date de sa dernière modification ; pour une même connexion
+modifiée sur deux appareils, la plus récente gagne. Une suppression se propage aux autres appareils
+(elle est gardée 90 jours ; un appareil resté hors ligne plus longtemps peut faire réapparaître une
+connexion supprimée). Si deux appareils envoient en même temps, le serveur refuse le second, qui
+refusionne et renvoie.
+
+**Filets de sécurité** :
+- Une connexion que la synchro retire de l'appareil (supprimée ailleurs) reste restaurable pendant 7 jours :
+  Réglages → **Les restaurer**. Elle revient alors aussi sur les autres appareils.
+- Le serveur garde les 10 versions précédentes du blob (voir [`server/README.md`](server/README.md)).
+- La même page enregistrée sur deux appareils ne donne pas deux connexions : seule la plus récente reste.
+- Une version plus ancienne de l'extension ne réécrit jamais des données venues d'une version plus récente,
+  et renvoie telles quelles les connexions qu'elle ne sait pas lire (au lieu de les effacer).
+- Un serveur qui ne répond pas est abandonné au bout de 20 s ; une synchro en échec est signalée dans le popup.
+
+**Désactiver** : Réglages → **Désactiver la synchronisation**. Les connexions restent sur l'appareil,
+la clé est oubliée et l'accès au serveur rendu ; les données du serveur ne sont pas effacées.
 
 ## Raccourci clavier et réglages
 
@@ -95,7 +146,7 @@ une étape qui sera réparée.
 
 ```bash
 npm install               # une fois
-npm test                  # syntaxe + tests unitaires
+npm test                  # syntaxe + tests unitaires + tests du serveur de synchro
 npx playwright install chromium   # une fois, pour les tests e2e
 npm run test:e2e          # vrai Chromium + extension chargée, sur les faux sites de testlab/
 npm run build             # dist/chrome (Chrome, Edge), dist/firefox, dist/test

@@ -77,3 +77,139 @@ $('#shortcut-edit').addEventListener('click', () => {
 // Le raccourci peut avoir été modifié dans l'autre onglet : on se met à jour au retour.
 window.addEventListener('focus', load);
 load();
+
+// ---------- Synchronisation ----------
+
+function syncSay(text, isError = false) {
+  const m = $('#sync-msg');
+  m.hidden = !text;
+  m.className = 'msg' + (isError ? ' err' : '');
+  m.textContent = text;
+}
+
+const UNDO_TTL = 7 * 86400000;
+
+async function loadSync() {
+  const { syncConfig, syncState = {}, syncUndo, rules = [] } = await chrome.storage.local.get(['syncConfig', 'syncState', 'syncUndo', 'rules']);
+  const restorable = undoable(syncUndo, rules);
+  $('#sync-undo').hidden = !restorable.length;
+  if (restorable.length) {
+    const n = restorable.length;
+    $('#sync-undo-text').textContent =
+      `La synchronisation a retiré ${n} connexion${n > 1 ? 's' : ''} de cet appareil (dernière fois le ${new Date(syncUndo.at).toLocaleString()}) : ` +
+      restorable.map((r) => `« ${r.name} »`).join(', ') + '.';
+  }
+  $('#sync-form').hidden = !!syncConfig;
+  $('#sync-active').hidden = !syncConfig;
+  if (!syncConfig) return;
+  $('#sync-server').textContent = syncConfig.url;
+  $('#sync-last').textContent = syncState.lastSync ? new Date(syncState.lastSync).toLocaleString() : 'jamais';
+  const err = syncState.error && (syncState.errorAt || 0) >= (syncState.lastSync || 0);
+  $('#sync-error').hidden = !err;
+  $('#sync-error').textContent = err ? `Échec : ${syncState.error}` : '';
+}
+
+// Lecture du blob existant, pour reprendre son sel (même clé sur tous les appareils) et vérifier la phrase.
+async function fetchExisting(url, token) {
+  let res;
+  try {
+    res = await fetch(url + '/v1/blob', { cache: 'no-store', credentials: 'omit', headers: { authorization: 'Bearer ' + token } });
+  } catch {
+    throw new SyncError('network', 'Serveur injoignable : vérifie l’adresse.');
+  }
+  if (res.status === 401) throw new SyncError('auth', 'Jeton d’accès refusé par le serveur.');
+  if (res.status === 404) return null;
+  if (!res.ok) throw new SyncError('server', `Erreur du serveur (${res.status}).`);
+  return parseEnvelope(await res.json().catch(() => null));
+}
+
+$('#sync-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  syncSay('');
+  let url;
+  try {
+    url = checkServerUrl($('#sync-url').value);
+  } catch (err) {
+    return syncSay(err.message, true);
+  }
+  const token = $('#sync-token').value.trim();
+  const pass = $('#sync-pass').value;
+  if (pass.length < 8) return syncSay('La phrase secrète doit faire au moins 8 caractères.', true);
+  if (pass !== $('#sync-pass2').value) return syncSay('Les deux phrases secrètes ne sont pas identiques.', true);
+
+  // Doit être appelé tout de suite, pendant le clic, sinon Chrome refuse d'afficher la demande.
+  const granted = await chrome.permissions.request({ origins: [serverOriginPattern(url)] });
+  if (!granted) return syncSay('Sans accès au serveur, la synchronisation est impossible.', true);
+
+  const btn = $('#sync-on');
+  btn.disabled = true;
+  syncSay('Vérification… (le calcul de la clé prend une seconde)');
+  try {
+    const existing = await fetchExisting(url, token);
+    const kdf = existing ? existing.kdf : { salt: newSalt(), iterations: SYNC_ITERATIONS };
+    const key = await saveSyncKey(pass, kdf);
+    if (existing) {
+      try {
+        await decryptEnvelope(key, existing);
+      } catch (err) {
+        await forgetSyncKey();
+        throw err;
+      }
+    }
+    await chrome.storage.local.set({ syncConfig: { url, token, kdf }, syncState: {} });
+    $('#sync-form').reset();
+    syncSay('Synchronisation…');
+    const res = await chrome.runtime.sendMessage({ type: 'cloudSync' });
+    syncSay(res?.error ? `Activée, mais la première synchronisation a échoué : ${res.error}` : 'Synchronisation activée.', !!res?.error);
+  } catch (err) {
+    syncSay(err instanceof SyncError ? err.message : 'Erreur inattendue.', true);
+  } finally {
+    btn.disabled = false;
+    loadSync();
+  }
+});
+
+// Connexions retirées par la synchro, encore restaurables (ni revenues entre-temps, ni remplacées pour la même page).
+function undoable(syncUndo, rules) {
+  if (!syncUndo || Date.now() - syncUndo.at > UNDO_TTL) return [];
+  const ids = new Set(rules.map((r) => r.id));
+  const starts = new Set(rules.map((r) => r.startUrl));
+  return syncUndo.rules.filter((r) => !ids.has(r.id) && !starts.has(r.startUrl));
+}
+
+// Les remettre suffit : le background les date comme recréées, et la synchro les renvoie aux autres appareils.
+$('#sync-undo-btn').addEventListener('click', async () => {
+  const { syncUndo, rules = [] } = await chrome.storage.local.get(['syncUndo', 'rules']);
+  const back = undoable(syncUndo, rules);
+  await chrome.storage.local.set({ rules: [...rules, ...back] });
+  await chrome.storage.local.remove('syncUndo');
+  syncSay(`${back.length} connexion${back.length > 1 ? 's' : ''} restaurée${back.length > 1 ? 's' : ''}.`);
+  loadSync();
+});
+
+$('#sync-now').addEventListener('click', async () => {
+  const btn = $('#sync-now');
+  btn.disabled = true;
+  syncSay('Synchronisation…');
+  const res = await chrome.runtime.sendMessage({ type: 'cloudSync' });
+  syncSay(res?.error ? '' : 'Synchronisé.');
+  btn.disabled = false;
+  loadSync();
+});
+
+$('#sync-off').addEventListener('click', async () => {
+  const { syncConfig, rules = [] } = await chrome.storage.local.get(['syncConfig', 'rules']);
+  await forgetSyncKey();
+  await chrome.storage.local.remove(['syncConfig', 'syncState']);
+  // Rend l'accès au serveur, sauf si une connexion enregistrée en a besoin.
+  const origin = syncConfig?.url && serverOriginPattern(syncConfig.url);
+  if (origin && !neededOrigins(rules).has(origin)) await chrome.permissions.remove({ origins: [origin] }).catch(() => {});
+  syncSay('Synchronisation désactivée : les connexions restent sur cet appareil, les données du serveur ne sont pas effacées.');
+  loadSync();
+});
+
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && (ch.syncConfig || ch.syncState || ch.syncUndo || ch.rules)) loadSync();
+});
+loadSync();
+

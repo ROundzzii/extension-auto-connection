@@ -27,7 +27,13 @@ async function activeTab() {
 }
 
 async function render() {
-  const { rules = [], enabled = true, recording = null, runLog = [] } = await chrome.storage.local.get(['rules', 'enabled', 'recording', 'runLog']);
+  const { rules = [], enabled = true, recording = null, runLog = [], syncConfig, syncState = {} } = await chrome.storage.local.get([
+    'rules', 'enabled', 'recording', 'runLog', 'syncConfig', 'syncState',
+  ]);
+  // Synchro en échec : on le signale ici, sinon personne ne va voir la page Réglages.
+  const syncErr = !!syncConfig && !!syncState.error && (syncState.errorAt || 0) >= (syncState.lastSync || 0);
+  $('#sync-err').hidden = !syncErr;
+  $('#sync-err-text').textContent = syncErr ? `Synchronisation en échec : ${syncState.error}` : '';
   currentTab = await activeTab();
   const url = currentTab?.url || '';
   const canRecord = /^https?:/.test(url);
@@ -201,6 +207,11 @@ $('#continue').addEventListener('click', async () => {
 
 $('#backup').addEventListener('click', () => {
   chrome.tabs.create({ url: chrome.runtime.getURL('backup/backup.html') });
+  window.close();
+});
+
+$('#sync-err-open').addEventListener('click', () => {
+  chrome.runtime.openOptionsPage();
   window.close();
 });
 

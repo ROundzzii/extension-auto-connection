@@ -46,6 +46,59 @@
     <p class="note" id="custom-note"></p>
   </section>
 
+  <section id="sync">
+    <h2>Synchronisation entre appareils</h2>
+    <p>
+      Retrouve tes connexions sur tous tes navigateurs via <strong>ton propre serveur</strong>. Elles sont
+      chiffrées dans l’extension avant l’envoi : le serveur ne voit jamais leur contenu.
+      Sans serveur configuré, tout reste sur cet appareil.
+    </p>
+
+    <form id="sync-form" hidden>
+      <label class="field">Adresse du serveur
+        <input id="sync-url" type="url" placeholder="https://sync.mon-domaine.fr" autocomplete="off" required>
+      </label>
+      <label class="field">Jeton d’accès
+        <input id="sync-token" type="password" autocomplete="off" required>
+      </label>
+      <label class="field">Phrase secrète de chiffrement
+        <input id="sync-pass" type="password" autocomplete="new-password" minlength="8" required>
+      </label>
+      <label class="field">Phrase secrète (encore une fois)
+        <input id="sync-pass2" type="password" autocomplete="new-password" required>
+      </label>
+      <p class="warnbox">
+        La même phrase secrète doit être saisie sur chaque appareil. <strong>Si tu la perds, les données
+        du serveur sont irrécupérables</strong> (personne ne peut les déchiffrer, pas même le serveur) :
+        tes connexions restent toutefois sur chaque appareil.
+      </p>
+      <button id="sync-on" class="primary" type="submit">Activer la synchronisation</button>
+    </form>
+
+    <div id="sync-active" hidden>
+      <div class="line"><span>Serveur :</span> <code id="sync-server"></code></div>
+      <div class="line"><span>Dernière synchronisation :</span> <span id="sync-last">jamais</span></div>
+      <p class="note err" id="sync-error" hidden></p>
+      <div class="line">
+        <button id="sync-now" class="primary" type="button">Synchroniser maintenant</button>
+        <button id="sync-off" class="link" type="button">Désactiver la synchronisation</button>
+      </div>
+      <p class="note">
+        Après une synchronisation, ouvre le popup et clique sur « Autoriser » pour chaque nouveau site :
+        les accès aux sites se donnent appareil par appareil.
+      </p>
+    </div>
+    <div id="sync-undo" hidden>
+      <p class="note" id="sync-undo-text"></p>
+      <button id="sync-undo-btn" class="link" type="button">Les restaurer</button>
+    </div>
+    <p id="sync-msg" class="msg" role="status" hidden></p>
+  </section>
+
+  <script src="../shared.js"></script>
+  <script src="../validate.js"></script>
+  <script src="../synccore.js"></script>
+  <script src="../keystore.js"></script>
   <script src="options.js"></script>
 </body>
 </html>
